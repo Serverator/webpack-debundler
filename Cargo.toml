@@ -1,0 +1,18 @@
+[package]
+name = "deobf"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fancy-regex = "0.18.0"
+itertools = "0.14.0"
+javascript-globals = "1.5.0"
+oxc_allocator = "0.129.0"
+oxc_parser = "0.129.0"
+oxc_semantic = "0.129.0"
+oxc_span = "0.129.0"
+oxc_str = "0.129.0"
+rand = "0.10.1"
+rayon = "1.12.0"
+regex = "1.12.3"
+uuid = { version = "1.23.1", features = ["rng-rand", "rng", "v4"] }
