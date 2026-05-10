@@ -1,8 +1,9 @@
 use std::{borrow::Cow, collections::HashSet};
 
 use oxc_allocator::Allocator;
+use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
+use oxc_semantic::{Semantic, SemanticBuilder, SemanticBuilderReturn};
 use oxc_span::SourceType;
 
 fn unresolved_references(code: &str) -> HashSet<String> {
@@ -37,6 +38,19 @@ fn unresolved_references(code: &str) -> HashSet<String> {
 
     missing_imports
 }
+
+pub fn is_global(definition: &str) -> bool {
+	let mut global_arguments: HashSet<&str> = HashSet::new();
+	
+	global_arguments.extend(javascript_globals::GLOBALS.entries().map(|x| x.0));
+    global_arguments.extend(javascript_globals::GLOBALS_BROWSER.keys());
+    global_arguments.extend(javascript_globals::GLOBALS_NODE.keys());
+    global_arguments.extend(javascript_globals::GLOBALS_BUILTIN.keys());
+    global_arguments.extend(["nw", "arguments", "enum"]);
+
+    global_arguments.iter().any(|x| *x == definition)
+}
+
 
 fn references_used(code: &str, refs: &HashSet<String>) -> HashSet<String> {
 	let allocator = Allocator::default();
@@ -91,6 +105,28 @@ fn references_declared(code: &str, refs: &HashSet<String>) -> HashSet<String> {
 
     found_at_root
 }
+
+pub fn prettify(code: &str) -> String {
+	let allocator = Allocator::default();
+	let source_type = SourceType::mjs();
+	let ret = Parser::new(&allocator, code, source_type).parse();
+
+    let formatted = Codegen::new()
+        .build(&ret.program);
+
+    formatted.code
+}
+
+pub fn has_definition(code: &str, definition: &str) -> bool {
+	let allocator = Allocator::default();
+	let source_type = SourceType::mjs();
+	let ret = Parser::new(&allocator, code, source_type).parse();
+
+   	let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+    
+    semantic.scoping().symbol_names().any(|x| x == definition)
+}
+
 
 fn top_level_variables(code: &str) -> HashSet<String> {
 	let allocator = Allocator::default();
