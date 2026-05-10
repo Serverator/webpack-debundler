@@ -1,12 +1,14 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::{HashMap, HashSet}};
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::{Expression, MemberExpression};
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
-use oxc_semantic::{Semantic, SemanticBuilder, SemanticBuilderReturn};
+use oxc_semantic::{Semantic, SemanticBuilder, SemanticBuilderReturn, SymbolFlags};
 use oxc_span::SourceType;
+use oxc_traverse::Traverse;
 
-fn unresolved_references(code: &str) -> HashSet<String> {
+pub fn unresolved_references(code: &str) -> HashSet<String> {
 	let allocator = Allocator::default();
 
 	let source_type = SourceType::mjs();
@@ -52,7 +54,7 @@ pub fn is_global(definition: &str) -> bool {
 }
 
 
-fn references_used(code: &str, refs: &HashSet<String>) -> HashSet<String> {
+pub fn references_used(code: &str, refs: &HashSet<String>) -> HashSet<String> {
 	let allocator = Allocator::default();
 
 	let source_type = SourceType::mjs();
@@ -82,7 +84,7 @@ fn references_used(code: &str, refs: &HashSet<String>) -> HashSet<String> {
     result
 }
 
-fn references_declared(code: &str, refs: &HashSet<String>) -> HashSet<String> {
+pub fn references_declared(code: &str, refs: &HashSet<String>) -> HashSet<String> {
     let allocator = Allocator::default();
 
     let source_type = SourceType::default().with_script(true);
@@ -127,32 +129,26 @@ pub fn has_definition(code: &str, definition: &str) -> bool {
     semantic.scoping().symbol_names().any(|x| x == definition)
 }
 
-
-fn top_level_variables(code: &str) -> HashSet<String> {
+/// Returns list of exportable bindings, such as variables, classes or functions
+pub fn bindings(code: &str) -> HashSet<String> {
 	let allocator = Allocator::default();
-
 	let source_type = SourceType::mjs();
-
 	let ret = Parser::new(&allocator, code, source_type).parse();
 
- 	let semantic_ret = SemanticBuilder::new()
-  		.with_check_syntax_error(true)
-        .build(&ret.program);
-    let semantic = semantic_ret.semantic;
+ 	let semantic = SemanticBuilder::new()
+        .build(&ret.program)
+        .semantic;
 
     let root_scope_id = semantic.scoping().root_scope_id();
 
-    let top_level_variables: HashSet<String> = semantic
-        .scoping()
-        .symbol_ids()
-        .filter(|&symbol_id| {
-            semantic.scoping().symbol_scope_id(symbol_id) == root_scope_id
-        })
-        .map(|symbol_id| {
-            semantic.scoping().symbol_name(symbol_id).to_string()
-        })
-        .collect();
+    semantic.scoping()
+    	.get_bindings(root_scope_id)
+    	.into_iter()
+     	.filter(|(_name, symbol_id)| {
+         	let flags = semantic.scoping().symbol_flags(**symbol_id);
 
-
-    top_level_variables
+         	!flags.intersects(SymbolFlags::Import) 
+     	})
+     	.map(|x| x.0.to_string())
+      	.collect()
 }
