@@ -1,0 +1,122 @@
+use std::{borrow::Cow, collections::HashSet};
+
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
+
+fn unresolved_references(code: &str) -> HashSet<String> {
+	let allocator = Allocator::default();
+
+	let source_type = SourceType::mjs();
+
+	let ret = Parser::new(&allocator, code, source_type).parse();
+
+ 	let semantic_ret = SemanticBuilder::new()
+  		.with_check_syntax_error(true)
+        .build(&ret.program);
+    let semantic = semantic_ret.semantic;
+
+    let mut global_arguments: HashSet<&str> = HashSet::new();
+
+    global_arguments.extend(javascript_globals::GLOBALS.entries().map(|x| x.0));
+    global_arguments.extend(javascript_globals::GLOBALS_BROWSER.keys());
+    global_arguments.extend(javascript_globals::GLOBALS_NODE.keys());
+    global_arguments.extend(javascript_globals::GLOBALS_BUILTIN.keys());
+    global_arguments.extend(["nw", "arguments"]);
+
+    global_arguments.remove("Observable");
+
+    let missing_imports: HashSet<String> = semantic
+        .scoping()
+        .root_unresolved_references()
+        .keys()
+        .map(|name| name.to_string())
+        .filter(|name| !global_arguments.contains(name.as_str()))
+        .collect();
+
+    missing_imports
+}
+
+fn references_used(code: &str, refs: &HashSet<String>) -> HashSet<String> {
+	let allocator = Allocator::default();
+
+	let source_type = SourceType::mjs();
+
+	let ret = Parser::new(&allocator, code, source_type).parse();
+
+ 	let semantic_ret = SemanticBuilder::new()
+  		.with_check_syntax_error(true)
+        .build(&ret.program);
+    let semantic = semantic_ret.semantic;
+
+    let mut result = HashSet::new();
+
+    for reference in refs.iter() {
+        let root_scope_id = semantic.scoping().root_scope_id();
+        let ref_cow: Cow<'_, str> = Cow::Borrowed(&reference);
+        if let Some(symbol_id) = semantic.scoping().find_binding(root_scope_id, oxc_str::Ident::from_cow_in(&ref_cow, &allocator)) {
+
+            let is_used = semantic.scoping().get_resolved_references(symbol_id).next().is_some();
+
+            if !is_used {
+           		result.insert(reference.clone());
+            }
+        }
+    }
+
+    result
+}
+
+fn references_declared(code: &str, refs: &HashSet<String>) -> HashSet<String> {
+    let allocator = Allocator::default();
+
+    let source_type = SourceType::default().with_script(true);
+    let ret = Parser::new(&allocator, code, source_type).parse();
+    let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+
+    let scoping = semantic.scoping();
+    let root_scope_id = scoping.root_scope_id();
+
+    let mut found_at_root = HashSet::new();
+
+    for reference in refs {
+    	let ref_cow: Cow<'_, str> = Cow::Borrowed(&reference);
+     	let ident = oxc_str::Ident::from_cow_in(&ref_cow, &allocator);
+
+        if let Some(_symbol_id) = scoping.find_binding(root_scope_id, ident) {
+            found_at_root.insert(reference.to_string());
+        }
+    }
+
+    found_at_root
+}
+
+fn top_level_variables(code: &str) -> HashSet<String> {
+	let allocator = Allocator::default();
+
+	let source_type = SourceType::mjs();
+
+	let ret = Parser::new(&allocator, code, source_type).parse();
+
+ 	let semantic_ret = SemanticBuilder::new()
+  		.with_check_syntax_error(true)
+        .build(&ret.program);
+    let semantic = semantic_ret.semantic;
+
+    let root_scope_id = semantic.scoping().root_scope_id();
+
+    let top_level_variables: HashSet<String> = semantic
+        .scoping()
+        .symbol_ids()
+        .filter(|&symbol_id| {
+            semantic.scoping().symbol_scope_id(symbol_id) == root_scope_id
+        })
+        .map(|symbol_id| {
+            semantic.scoping().symbol_name(symbol_id).to_string()
+        })
+        .collect();
+
+
+    top_level_variables
+}
