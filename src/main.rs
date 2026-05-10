@@ -50,6 +50,8 @@ pub struct File {
 
 	/// Explicit exports used in other modules
 	pub exports: Vec<Export>,
+	/// Implicit exports used in same module
+	pub mod_exports: Vec<Export>,
 	/// Explicit imports from other modules
 	pub imports: Vec<Import>,
 }
@@ -159,7 +161,7 @@ fn main() {
 
 	// Split modules to files. Find name and path of files
 	modules.par_iter_mut().map(|x| x.1).for_each(|module| {
-		if module.multifile {
+		if module.multifile && (module.id == 0 || module.id == 49688) {
 			for (i, code) in split_module(&module.code).into_iter().enumerate() {
 				let path = module_split_re
 					.captures(&code)
@@ -279,9 +281,8 @@ fn main() {
 		}
 	});
 
-	// Starting module does not have any export data, so we need to construct it manually
-	// Thankfully it's not referenced by any other module, so this makes it way easier
-	if let Some(module) = modules.get_mut(&0) {
+	// Files in-between modules doesn't have export data, so we need to construct it manually
+	modules.par_iter_mut().map(|x| x.1).for_each(|module| {
 		let files_temp = module.files.clone();
 		for (i, file) in module.files.iter_mut().enumerate() {
 			let imports: HashSet<String> = file.imports.iter()
@@ -300,10 +301,16 @@ fn main() {
 					exports.insert(reference.clone());
 				}
 			}
-			file.exports = exports.iter().map(|x| Export { obfuscated_name: None, definition: x.clone() }).collect_vec();
-			module.exports.append(&mut file.exports.clone());
+
+			for export in exports {
+				if file.exports.iter().any(|x| x.definition == export) {
+					continue;
+				}
+
+				file.exports.push(Export { obfuscated_name: None, definition: export });
+			}
 		}
-	}
+	});
 
 	#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 	pub struct FileRef {
