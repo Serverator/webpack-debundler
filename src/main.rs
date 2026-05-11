@@ -10,6 +10,8 @@ use regex::{Captures, Regex};
 
 mod oxc;
 
+const OPEN_MODULES: &[u32] = &[0, 11084];
+
 #[derive(Default, Debug, Clone)]
 pub struct Export {
 	pub obfuscated_name: Option<String>,
@@ -20,6 +22,7 @@ pub struct Export {
 pub enum Import {
 	WebpackModule {
 		id: u32,
+		important: bool,
 		original_definition: String,
 	},
 	File {
@@ -84,7 +87,7 @@ fn main() {
     let import_def_re = Regex::new(r"var\s+([a-zA-Z0-9_$]+)\s*=\s*__webpack_require__\((\d+)\);").unwrap();
     let source_map_re = Regex::new(r"//# sourceMappingURL=(.*)$").unwrap();
     let default_export_re = Regex::new(r#"/\* harmony default export \*/ const __WEBPACK_DEFAULT_EXPORT__ = \((?P<name>\w+)\);"#).unwrap();
-    let module_split_re = Regex::new(r"(?m)^// CONCATENATED MODULE: (.*)$").unwrap();
+    let module_split_re = Regex::new(r"(?m)^;// (.*)$").unwrap();
 
     let bundle = std::fs::read_to_string("./bundle.js").unwrap();
 
@@ -104,7 +107,7 @@ fn main() {
 	// Cleanup useless webpack clutter
 	let bundle = bundle.lines()
 		.filter(|x| !x.starts_with("/****"))
-		.map(|x| if x.starts_with(";// CONCATENATED MODULE") { x.trim_start_matches(';') } else { x })
+		.filter(|x| !x.starts_with("(__unused_webpack_module"))
 		.map(|x| x.trim_start_matches("/* harmony export */").trim())
 		.map(|x| x.trim_start_matches("/* harmony import */").trim())
 		.map(|x| x.trim_start())
@@ -112,13 +115,13 @@ fn main() {
 
 	// Insert module data into hashmap
 	let mut modules = HashMap::new();
-	for i in bundle.split("/***/ })").map(|x| x.trim_start_matches(',').trim()) {
+	for i in bundle.split("/***/ }").map(|x| x.trim_start_matches(',').trim()) {
 		let num = i.lines().next().unwrap().trim_start_matches("/***/").trim_end_matches(':').trim();
 		let id = num.parse::<u32>().ok().unwrap_or(0);
 
 		// Get code part of the module
 		let mut code = i.lines().filter(|x| !x.starts_with("/***/")).join("\n");
-		let multifile = code.contains("CONCATENATED MODULE");
+		let multifile = code.contains(";// ../");
 
 		let module = Module {
 			id,
@@ -161,7 +164,7 @@ fn main() {
 
 	// Split modules to files. Find name and path of files
 	modules.par_iter_mut().map(|x| x.1).for_each(|module| {
-		if module.multifile && (module.id == 0 || module.id == 49688) {
+		if module.multifile && OPEN_MODULES.contains(&module.id) {
 			for (i, code) in split_module(&module.code).into_iter().enumerate() {
 				let path = module_split_re
 					.captures(&code)
@@ -251,6 +254,7 @@ fn main() {
 
 				let import = Import::WebpackModule { 
 					id: module_id, 
+					important: true,
 					original_definition 
 				};
 
@@ -273,7 +277,13 @@ fn main() {
 				file_id: i as u32,
 		 	};
 
-			let mut new_imports = prev.imports.clone();
+			let mut new_imports = prev.imports.iter().cloned().map(|import| { 
+				if let Import::WebpackModule { id, important, original_definition } = import { 
+					Import::WebpackModule { id, important: false, original_definition } 
+				} else {
+					import
+				}
+			}).collect_vec();
 			new_imports.push(prev_import);
 			new_imports.append(&mut current.imports);
 
@@ -283,6 +293,10 @@ fn main() {
 
 	// Files in-between modules doesn't have export data, so we need to construct it manually
 	modules.par_iter_mut().map(|x| x.1).for_each(|module| {
+		if !OPEN_MODULES.contains(&module.id) {
+			return;
+		}
+		
 		let files_temp = module.files.clone();
 		for (i, file) in module.files.iter_mut().enumerate() {
 			let imports: HashSet<String> = file.imports.iter()
@@ -334,8 +348,9 @@ fn main() {
 
 		for import in &file.imports {
 			match import {
-				Import::WebpackModule { id, original_definition } => {
+				Import::WebpackModule { id, important, original_definition } => {
 					let imported_module = temp_modules.get(&id).unwrap();
+					let mut useful_files = HashSet::new();
 					for imported_file in &imported_module.files {
 
 						let mut name = imported_file.name.trim_end_matches(".js").replace('-', "_");
@@ -352,9 +367,6 @@ fn main() {
 						used_names.insert(name.clone());
 				
 						file_names.entry(FileRef { file_id: imported_file.id, module_id: imported_file.module_id }).or_insert(name.clone());
-
-						let component_count = file.path.components().count() - 3;
-						import_string += &format!("import * as {} from './{}{}';\n", name, "../".repeat(component_count), imported_file.path.components().skip(2).collect::<PathBuf>().to_string_lossy());
 					}
 
 					let pattern = format!(r"\b{}\s*/\*\s*\.?(.*?)\s*\*/\s*.([a-zA-Z0-9_$]{{1,2}})", regex::escape(original_definition));
@@ -366,12 +378,14 @@ fn main() {
 						if definition == "[\"default\"]" {
 							definition = "default".to_string()
 						}
-
+						
 						let imported_file = if definition == "default" {
 							imported_module.files.iter().find(|x| default_export_re.is_match(&x.code)).unwrap()
 						} else {
 							imported_module.files.iter().find(|x| x.exports.iter().any(|x| x.obfuscated_name.as_ref() == Some(&obf_name))).unwrap()
 						};
+
+						useful_files.insert(imported_file.id);
 						
 						let name = file_names.get(&FileRef { file_id: imported_file.id, module_id: imported_file.module_id }).unwrap();
 
@@ -384,12 +398,21 @@ fn main() {
 
 					file.code = re.replace_all(&file.code, |caps: &regex::Captures| {
 						let obf_name = caps[1].to_string();
-
+						
 						let imported_file = imported_module.files.iter().find(|x| x.exports.iter().any(|x| x.obfuscated_name.as_ref() == Some(&obf_name))).unwrap();
 						let name = file_names.get(&FileRef { file_id: imported_file.id, module_id: imported_file.module_id }).unwrap();
 
+						useful_files.insert(imported_file.id);
+
 						format!("{}.{}", name, caps[1].to_string())
 					}).to_string();
+
+					for imported_file in imported_module.files.iter().filter(|x| *important || useful_files.contains(&x.id)) {
+						let name = file_names.get(&FileRef { file_id: imported_file.id, module_id: imported_file.module_id }).unwrap();
+						
+						let component_count = file.path.components().count() - 3;
+						import_string += &format!("import * as {} from './{}{}';\n", name, "../".repeat(component_count), imported_file.path.components().skip(2).collect::<PathBuf>().to_string_lossy());
+					}
 				},
 				Import::SameModule { file_id } => {
 					let imported_file = &temp_modules.get(&file.module_id).unwrap().files[*file_id as usize];
@@ -427,47 +450,6 @@ fn main() {
 		file.code.insert_str(0, &import_string);
 	});
 
-		// 	// Rename references in-code, store them to use in new import definitions
-		// 	for import in file.imports.iter_mut() {
-		// 		let pattern = format!(r"\b{}\s*/\*\s*\.?(.*?)\s*\*/\s*.([a-zA-Z0-9_$]{{1,2}})", regex::escape(&import.original_definition));
-		// 		let import_use_re = Regex::new(&pattern).unwrap();
-
-		// 		module.code = import_use_re.replace_all(&module.code, |caps: &regex::Captures| {
-		// 			let mut definition = caps[1].to_string();
-		// 			if definition == "[\"default\"]" {
-		// 				definition = "default".to_string()
-		// 			}
-		// 			import.imported_definitions.insert(definition.clone());
-
-		// 			format!("{}.{}", import.new_definition, definition)
-		// 		}).to_string();
-
-		// 		// Fix when "OS" reference is used with no comment. Very janky, but works at least.
-		// 		let pattern = format!(r"\b{}.(OS)", regex::escape(&import.original_definition));
-		// 		let re = Regex::new(&pattern).unwrap();
-
-		// 		module.code = re.replace_all(&module.code, |caps: &regex::Captures| {
-		// 			import.imported_definitions.insert(caps[1].to_string());
-		// 			format!("{}.{}", import.new_definition, caps[1].to_string())
-		// 		}).to_string();
-		// 	}
-		// }
-
-
-
-		// // Replace import block with ESM import block
-		// module.code = import_def_re.replace_all(&module.code, |cap: &Captures| {
-		// 	let module_id = cap[2].parse().unwrap();
-
-		// 	let other_module = temp_modules.get(&module_id).unwrap();
-		// 	let import = &module.imports.iter().find(|x| x.module_id == module_id).unwrap();
-
-		// 	let component_count = module.path.components().count() - 3;
-		// 	format!("import * as {} from './{}{}';", import.new_definition, "../".repeat(component_count), other_module.path.components().skip(2).collect::<PathBuf>().to_string_lossy())
-		// }).to_string();
-
-	
-
 	// Write exports
 	modules.par_iter_mut().flat_map(|x| &mut x.1.files).for_each(|file| {
 		if file.exports.is_empty() {
@@ -482,11 +464,11 @@ fn main() {
 	modules.par_iter_mut().flat_map(|x| &mut x.1.files).for_each(|file| {
 		file.code = file.code.replace("window.require && __webpack_require__(79896)", "require(\"fs\")");
 		file.code = file.code.lines()
-			.filter(|x| !x.contains("unused harmony export"))
-			.filter(|x| !x.contains("sourceMappingURL"))
-			.filter(|x| !x.starts_with("// EXPORTS"))
-			.filter(|x| !x.starts_with("// EXTERNAL MODULE"))
-			.filter(|x| !x.starts_with("// CONCATENATED MODULE"))
+		//	.filter(|x| !x.contains("unused harmony export"))
+		//	.filter(|x| !x.contains("sourceMappingURL"))
+		//.filter(|x| !x.starts_with("// EXPORTS"))
+		//	.filter(|x| !x.starts_with("// EXTERNAL MODULE"))
+		//	.filter(|x| !x.starts_with("// CONCATENATED MODULE"))
 			.join("\n");
 
 		 file.code = default_export_re.replace_all(&file.code, "export default ${name};").to_string();
@@ -536,7 +518,7 @@ fn split_module(code: &str) -> Vec<String> {
 
     for line in code.lines() {
         let is_external = line.starts_with("// EXTERNAL MODULE");
-        let is_concat = line.starts_with("// CONCATENATED MODULE");
+        let is_concat = line.starts_with(";//");
 
         if seen_concat && (is_external || is_concat) {
             parts.push(std::mem::take(&mut current));
