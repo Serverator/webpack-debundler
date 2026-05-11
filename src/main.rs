@@ -37,6 +37,13 @@ pub enum Import {
 }
 
 #[derive(Default, Debug, Clone)]
+pub struct FinalImport {
+	pub name: String,
+	pub immediate: bool,
+	pub path: String,
+}
+
+#[derive(Default, Debug, Clone)]
 pub struct File {
 	/// File id
 	pub id: u32,
@@ -338,7 +345,7 @@ fn main() {
 	modules.par_iter_mut().flat_map(|x| &mut x.1.files).for_each(|file| {
 		let mut file_names = HashMap::new();
 		let mut used_names = HashSet::new();
-     	let mut import_string = String::new();
+     	let mut imports = Vec::new();
 
 		let allocator = Allocator::default();
 		let code_clone = file.code.clone();
@@ -349,6 +356,8 @@ fn main() {
 		for import in &file.imports {
 			match import {
 				Import::WebpackModule { id, important, original_definition } => {
+					let needed_immediately = oxc::is_immediate(&file.code, original_definition);
+											
 					let imported_module = temp_modules.get(&id).unwrap();
 					let mut useful_files = HashSet::new();
 					for imported_file in &imported_module.files {
@@ -409,11 +418,23 @@ fn main() {
 
 					for imported_file in imported_module.files.iter().filter(|x| *important || useful_files.contains(&x.id)) {
 						let name = file_names.get(&FileRef { file_id: imported_file.id, module_id: imported_file.module_id }).unwrap();
+
+						let component_count = if file.name == "main.js" {
+							1
+						} else {
+							file.path.components().count() - 1
+						};
+
+						let import = FinalImport {
+        					name: todo!(),
+        					immediate: todo!(),
+        					path: todo!(),
+						};
 						
-						let component_count = file.path.components().count() - 3;
-						import_string += &format!("import * as {} from './{}{}';\n", name, "../".repeat(component_count), imported_file.path.components().skip(2).collect::<PathBuf>().to_string_lossy());
+						import_string += &format!("function {}() {{ return require('{}{}'); }};\n", name, "../".repeat(component_count), imported_file.path.components().collect::<PathBuf>().to_string_lossy());
 					}
 				},
+				
 				Import::SameModule { file_id } => {
 					let imported_file = &temp_modules.get(&file.module_id).unwrap().files[*file_id as usize];
 					
@@ -432,6 +453,7 @@ fn main() {
 
 					
 					for unresolved in oxc::unresolved_references(&file.code).iter().filter(|x| imported_file.exports.iter().any(|y| y.definition == **x)) {
+						let needed_immediately = oxc::is_immediate(&file.code, unresolved);
 						let re = fancy_regex::Regex::new(&format!(r#"(?<= |\()\b{}\b(?!:)"#, regex::escape(unresolved))).unwrap();
 
 						file.code = re.replace_all(&file.code, |cap: &fancy_regex::Captures| {
@@ -440,8 +462,12 @@ fn main() {
 						}).to_string();
 					}
 
-					let component_count = file.path.components().count() - 3;
-					import_string += &format!("import * as {} from './{}{}';\n", name, "../".repeat(component_count), imported_file.path.components().skip(2).collect::<PathBuf>().to_string_lossy());
+					let component_count = if file.name == "main.js" {
+						1
+					} else {
+						file.path.components().count() - 1
+					};
+					import_string += &format!("function {}() {{ return require('{}{}'); }};\n", name, "../".repeat(component_count), imported_file.path.components().collect::<PathBuf>().to_string_lossy());
 				},
 				_ => continue
 			}
@@ -456,8 +482,8 @@ fn main() {
 			return;
 		}
 		
-		let export_str = format!("export {{ {} }};\n", file.exports.iter().map(|x| &x.definition).join(", ")).to_string();
-		file.code.insert_str(0, &export_str);
+		let export_str = format!("\n\nmodule.exports = {{ {} }};", file.exports.iter().map(|x| &x.definition).join(", ")).to_string();
+		file.code += &export_str;
 	});
 
 	// Cleanup

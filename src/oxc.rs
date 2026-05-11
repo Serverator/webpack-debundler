@@ -4,6 +4,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, MemberExpression};
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
+use oxc_syntax::scope::ScopeFlags;
 use oxc_semantic::{Semantic, SemanticBuilder, SemanticBuilderReturn, SymbolFlags};
 use oxc_span::SourceType;
 use oxc_traverse::Traverse;
@@ -151,4 +152,54 @@ pub fn bindings(code: &str) -> HashSet<String> {
      	})
      	.map(|x| x.0.to_string())
       	.collect()
+}
+
+/// Is import immediate
+/// Fully vibecoded cause I don't give a damn
+pub fn is_immediate(code: &str, import: &str) -> bool {
+    let allocator = Allocator::default();
+    let source_type = SourceType::default().with_module(true);
+
+    let parser_ret = Parser::new(&allocator, code, source_type).parse();
+    let semantic_ret = SemanticBuilder::new()
+        .build(&parser_ret.program);
+
+    let semantic = semantic_ret.semantic;
+    let scoping = semantic.scoping();
+
+    // Find the symbol by name
+    for symbol_id in scoping.symbol_ids() {
+        let name = scoping.symbol_name(symbol_id);
+        if name != import {
+            continue;
+        }
+
+        // Check each reference to this symbol
+        for reference in scoping.get_resolved_references(symbol_id) {
+            let ref_scope_id = reference.scope_id();
+
+            // Walk up the scope chain — if we never hit a Function scope
+            // before reaching root, the reference is at the top level
+            let mut scope_id = ref_scope_id;
+            let mut inside_function = false;
+
+            loop {
+                let flags = scoping.scope_flags(scope_id);
+                if flags.contains(ScopeFlags::Function) {
+                    inside_function = true;
+                    break;
+                }
+                match scoping.scope_parent_id(scope_id) {
+                    Some(parent) => scope_id = parent,
+                    None => break, // reached root
+                }
+            }
+
+            if !inside_function {
+                return true; // at least one immediate reference found
+            }
+        }
+    }
+
+    false // all references are inside functions, safe to defer
 }
